@@ -5,7 +5,7 @@
 //! `diagnostics` provider ([`checks`]) that detects and repairs the UPS-side
 //! conditions that make a power-loss shutdown hang or lose its evidence. No
 //! `#[orca_tool]`s — the only orca dep is `plugin-toolkit`. Modeled on the nfs
-//! StorageBackend + the raccoon diagnostics provider. See orca/docs/PLUGIN-PROGRAM.md.
+//! StorageBackend + the penguin diagnostics provider. See orca/docs/PLUGIN-PROGRAM.md.
 #![allow(clippy::disallowed_types)]
 
 use plugin_toolkit::deploy_target::EnvVar;

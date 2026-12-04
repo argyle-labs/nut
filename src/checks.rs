@@ -1,6 +1,6 @@
 //! UPS-side diagnostics + repair for the host `nut` runs on.
 //!
-//! Modeled on `raccoon/src/checks.rs`: each check returns an optional
+//! Modeled on `penguin/src/checks.rs`: each check returns an optional
 //! [`Finding`]; each repair id maps to a concrete, idempotent action. Everything
 //! is synchronous (local file reads + short probes); the core proxy runs it on a
 //! blocking pool. UPS liveness is read over TCP via [`crate::client`] on the
