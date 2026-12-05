@@ -102,8 +102,8 @@ impl ServiceBackend for NutBackend {
             let ports = if netclient {
                 Vec::new()
             } else {
-                // Host bind = the instance's lan_v4 route port (falls back to the
-                // upsd default), so multiple nut instances coexist on one host.
+                // Binds the literal IP of the lan_v4/lan_v6 route; its port (else
+                // the upsd default) keeps multiple instances apart on one host.
                 let publish = routes
                     .publish_spec(DEFAULT_PORT)
                     .map_err(|e| ServiceError::Other(format!("nut instance {instance}: {e}")))?;
