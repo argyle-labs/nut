@@ -104,8 +104,10 @@ impl ServiceBackend for NutBackend {
             } else {
                 // Host bind = the instance's lan_v4 route port (falls back to the
                 // upsd default), so multiple nut instances coexist on one host.
-                let host_port = routes.publish_port(DEFAULT_PORT);
-                vec![format!("{host_port}:{DEFAULT_PORT}")]
+                let publish = routes
+                    .publish_spec(DEFAULT_PORT)
+                    .map_err(|e| ServiceError::Other(e.to_string()))?;
+                vec![publish]
             };
             Ok(WorkloadSpec {
                 name: if instance.is_empty() {
@@ -122,6 +124,7 @@ impl ServiceBackend for NutBackend {
                 // host-specific and layered on by the deploy target/operator.
                 mounts: Vec::new(),
                 ports,
+                ..WorkloadSpec::default()
             })
         })
     }
@@ -235,13 +238,13 @@ mod tests {
     #[tokio::test]
     async fn workload_spec_netserver_publishes_port() {
         let b = NutBackend::new("nut");
-        let routes = Routes::new();
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", None)]);
         let spec = b
             .workload_spec(Runtime::Docker, "rack-ups", &routes)
             .await
             .unwrap();
         assert_eq!(spec.name, "rack-ups");
-        assert_eq!(spec.ports, vec!["3493:3493".to_string()]);
+        assert_eq!(spec.ports, vec!["10.0.0.15:3493:3493".to_string()]);
         assert!(spec.env.iter().any(|e| e.value == "netserver"));
     }
 
@@ -250,12 +253,12 @@ mod tests {
         // A second nut instance on the same host binds its own lan_v4 port so it
         // does not collide with the first (3493) — the multi-instance guarantee.
         let b = NutBackend::new("nut");
-        let routes = Routes::from(vec![Route::new("lan_v4", "http", "127.0.0.1", Some(3494))]);
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", Some(3494))]);
         let spec = b
             .workload_spec(Runtime::Docker, "rack-ups-2", &routes)
             .await
             .unwrap();
-        assert_eq!(spec.ports, vec!["3494:3493".to_string()]);
+        assert_eq!(spec.ports, vec!["10.0.0.15:3494:3493".to_string()]);
     }
 
     #[tokio::test]
