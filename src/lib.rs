@@ -124,6 +124,9 @@ impl ServiceBackend for NutBackend {
                 // host-specific and layered on by the deploy target/operator.
                 mounts: Vec::new(),
                 ports,
+                // upsmon's `MONITOR ups@localhost` and same-host readers dial
+                // 127.0.0.1, which the LAN-only bind does not serve.
+                loopback_publish: !netclient,
                 ..WorkloadSpec::default()
             })
         })
@@ -245,6 +248,7 @@ mod tests {
             .unwrap();
         assert_eq!(spec.name, "rack-ups");
         assert_eq!(spec.ports, vec!["10.0.0.15:3493:3493".to_string()]);
+        assert!(spec.loopback_publish);
         assert!(spec.env.iter().any(|e| e.value == "netserver"));
     }
 
@@ -270,6 +274,7 @@ mod tests {
             .await
             .unwrap();
         assert!(spec.ports.is_empty());
+        assert!(!spec.loopback_publish);
         assert!(spec.env.iter().any(|e| e.value == "netclient"));
     }
 

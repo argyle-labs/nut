@@ -14,8 +14,9 @@ use plugin_toolkit::contract::ups::{UpsConfig, UpsConfigOutcome, UpsQueryArgs, U
 use crate::client::{NutClient, Ups, DEFAULT_PORT};
 use crate::config::{detect_conf_dir, detect_init, InitSystem, NutConfig};
 
-/// Host `upsd` is reached at. Loopback by default; overridable for a
-/// monitor-only client that watches a remote `upsd`.
+/// Host `upsd` is reached at. The provider ops carry no routes, so this is
+/// loopback (a containerised netserver also publishes on 127.0.0.1) unless
+/// `NUT_UPSD_HOST` names a remote `upsd`.
 fn upsd_host() -> String {
     env::var("NUT_UPSD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
 }
