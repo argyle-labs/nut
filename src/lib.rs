@@ -106,7 +106,7 @@ impl ServiceBackend for NutBackend {
                 // upsd default), so multiple nut instances coexist on one host.
                 let publish = routes
                     .publish_spec(DEFAULT_PORT)
-                    .map_err(|e| ServiceError::Other(e.to_string()))?;
+                    .map_err(|e| ServiceError::Other(format!("nut instance {instance}: {e}")))?;
                 vec![publish]
             };
             Ok(WorkloadSpec {
