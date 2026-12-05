@@ -89,6 +89,8 @@ impl ServiceBackend for NutBackend {
     ///
     /// The concrete UPS device and driver are host-specific and applied via
     /// [`configure`](Self::configure) after launch, so the spec stays portable.
+    // `..WorkloadSpec::default()` stays so new core fields do not break the build.
+    #[allow(clippy::needless_update)]
     fn workload_spec<'a>(
         &'a self,
         _runtime: Runtime,
@@ -167,8 +169,8 @@ impl ServiceBackend for NutBackend {
         routes: &'a Routes,
     ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
         Box::pin(async move {
-            let host = upsd_host(routes);
-            let mut client = NutClient::connect(&host, DEFAULT_PORT)
+            let (host, port) = upsd_addr(routes);
+            let mut client = NutClient::connect(&host, port)
                 .await
                 .map_err(ServiceError::Transport)?;
             let upses = client.list_upses().await.map_err(ServiceError::Transport)?;
@@ -217,6 +219,11 @@ impl ServiceBackend for NutBackend {
 /// first-class `routes` — the `value` is the bare host, so no URL parsing and no
 /// scalar base_url. The `netclient`/`netserver` mode marker (carried in the
 /// route value historically) is ignored as a host.
+/// `upsd`'s host and the port this instance publishes it on.
+fn upsd_addr(routes: &Routes) -> (String, u16) {
+    (upsd_host(routes), routes.publish_port(DEFAULT_PORT))
+}
+
 fn upsd_host(routes: &Routes) -> String {
     routes
         .enabled()
@@ -296,6 +303,14 @@ mod tests {
         assert!(spec.ports.is_empty());
         assert!(!spec.loopback_publish);
         assert!(spec.env.iter().any(|e| e.value == "netclient"));
+    }
+
+    #[test]
+    fn upsd_addr_uses_the_instance_published_port() {
+        let first = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", None)]);
+        let second = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", Some(3494))]);
+        assert_eq!(upsd_addr(&first), ("10.0.0.15".to_string(), 3493));
+        assert_eq!(upsd_addr(&second), ("10.0.0.15".to_string(), 3494));
     }
 
     #[test]
