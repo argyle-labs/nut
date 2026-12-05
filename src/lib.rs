@@ -266,6 +266,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workload_spec_netserver_without_lan_route_is_an_error() {
+        let b = NutBackend::new("nut");
+        let err = b
+            .workload_spec(Runtime::Docker, "rack-ups", &Routes::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("nut instance rack-ups"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn workload_spec_netserver_refuses_loopback_lan_route() {
+        let b = NutBackend::new("nut");
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "127.0.0.1", Some(3493))]);
+        assert!(b
+            .workload_spec(Runtime::Docker, "rack-ups", &routes)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn workload_spec_netclient_publishes_no_port() {
         let b = NutBackend::new("nut");
         let routes = Routes::from(vec![Route::mesh("lan_v4", "netclient", None)]);
