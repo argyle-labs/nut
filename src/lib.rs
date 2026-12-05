@@ -89,6 +89,8 @@ impl ServiceBackend for NutBackend {
     ///
     /// The concrete UPS device and driver are host-specific and applied via
     /// [`configure`](Self::configure) after launch, so the spec stays portable.
+    // `..WorkloadSpec::default()` stays so new core fields do not break the build.
+    #[allow(clippy::needless_update)]
     fn workload_spec<'a>(
         &'a self,
         _runtime: Runtime,
@@ -102,10 +104,12 @@ impl ServiceBackend for NutBackend {
             let ports = if netclient {
                 Vec::new()
             } else {
-                // Host bind = the instance's lan_v4 route port (falls back to the
-                // upsd default), so multiple nut instances coexist on one host.
-                let host_port = routes.publish_port(DEFAULT_PORT);
-                vec![format!("{host_port}:{DEFAULT_PORT}")]
+                // Binds the literal IP of the lan_v4/lan_v6 route; its port (else
+                // the upsd default) keeps multiple instances apart on one host.
+                let publish = routes
+                    .publish_spec(DEFAULT_PORT)
+                    .map_err(|e| ServiceError::Other(format!("nut instance {instance}: {e}")))?;
+                vec![publish]
             };
             Ok(WorkloadSpec {
                 name: if instance.is_empty() {
@@ -122,6 +126,10 @@ impl ServiceBackend for NutBackend {
                 // host-specific and layered on by the deploy target/operator.
                 mounts: Vec::new(),
                 ports,
+                // upsmon's `MONITOR ups@localhost` and same-host readers dial
+                // 127.0.0.1, which the LAN-only bind does not serve.
+                loopback_publish: !netclient,
+                ..WorkloadSpec::default()
             })
         })
     }
@@ -161,8 +169,8 @@ impl ServiceBackend for NutBackend {
         routes: &'a Routes,
     ) -> BoxFuture<'a, Result<ServiceStatus, ServiceError>> {
         Box::pin(async move {
-            let host = upsd_host(routes);
-            let mut client = NutClient::connect(&host, DEFAULT_PORT)
+            let (host, port) = upsd_addr(routes);
+            let mut client = NutClient::connect(&host, port)
                 .await
                 .map_err(ServiceError::Transport)?;
             let upses = client.list_upses().await.map_err(ServiceError::Transport)?;
@@ -211,6 +219,11 @@ impl ServiceBackend for NutBackend {
 /// first-class `routes` — the `value` is the bare host, so no URL parsing and no
 /// scalar base_url. The `netclient`/`netserver` mode marker (carried in the
 /// route value historically) is ignored as a host.
+/// `upsd`'s host and the port this instance publishes it on.
+fn upsd_addr(routes: &Routes) -> (String, u16) {
+    (upsd_host(routes), routes.publish_port(DEFAULT_PORT))
+}
+
 fn upsd_host(routes: &Routes) -> String {
     routes
         .enabled()
@@ -235,13 +248,14 @@ mod tests {
     #[tokio::test]
     async fn workload_spec_netserver_publishes_port() {
         let b = NutBackend::new("nut");
-        let routes = Routes::new();
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", None)]);
         let spec = b
             .workload_spec(Runtime::Docker, "rack-ups", &routes)
             .await
             .unwrap();
         assert_eq!(spec.name, "rack-ups");
-        assert_eq!(spec.ports, vec!["3493:3493".to_string()]);
+        assert_eq!(spec.ports, vec!["10.0.0.15:3493:3493".to_string()]);
+        assert!(spec.loopback_publish);
         assert!(spec.env.iter().any(|e| e.value == "netserver"));
     }
 
@@ -250,12 +264,32 @@ mod tests {
         // A second nut instance on the same host binds its own lan_v4 port so it
         // does not collide with the first (3493) — the multi-instance guarantee.
         let b = NutBackend::new("nut");
-        let routes = Routes::from(vec![Route::new("lan_v4", "http", "127.0.0.1", Some(3494))]);
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", Some(3494))]);
         let spec = b
             .workload_spec(Runtime::Docker, "rack-ups-2", &routes)
             .await
             .unwrap();
-        assert_eq!(spec.ports, vec!["3494:3493".to_string()]);
+        assert_eq!(spec.ports, vec!["10.0.0.15:3494:3493".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn workload_spec_netserver_without_lan_route_is_an_error() {
+        let b = NutBackend::new("nut");
+        let err = b
+            .workload_spec(Runtime::Docker, "rack-ups", &Routes::new())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("nut instance rack-ups"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn workload_spec_netserver_refuses_loopback_lan_route() {
+        let b = NutBackend::new("nut");
+        let routes = Routes::from(vec![Route::new("lan_v4", "http", "127.0.0.1", Some(3493))]);
+        assert!(b
+            .workload_spec(Runtime::Docker, "rack-ups", &routes)
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -267,7 +301,16 @@ mod tests {
             .await
             .unwrap();
         assert!(spec.ports.is_empty());
+        assert!(!spec.loopback_publish);
         assert!(spec.env.iter().any(|e| e.value == "netclient"));
+    }
+
+    #[test]
+    fn upsd_addr_uses_the_instance_published_port() {
+        let first = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", None)]);
+        let second = Routes::from(vec![Route::new("lan_v4", "http", "10.0.0.15", Some(3494))]);
+        assert_eq!(upsd_addr(&first), ("10.0.0.15".to_string(), 3493));
+        assert_eq!(upsd_addr(&second), ("10.0.0.15".to_string(), 3494));
     }
 
     #[test]
