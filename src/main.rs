@@ -24,5 +24,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         .service(nut::NutBackend::new(nut::PROVIDER))
         .diagnostics(nut::registration::NutDiagnostics)
         .ups(nut::registration::NutUps)
-        .serve()
+        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
 }
