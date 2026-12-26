@@ -25,7 +25,6 @@ use crate::config::{
     strip_comment, tokenize, InitSystem, NotifySettings, NutConfig, UpsmonSettings,
 };
 use crate::notify;
-use crate::ups::upsd_host;
 
 /// A `SHUTDOWNCMD` that can wedge on a stuck array unmount because it carries no
 /// force-unmount safety net — the exact failure mode this plan exists to fix.
@@ -40,12 +39,12 @@ fn shutdown_cmd_unsafe(cmd: &str) -> bool {
 /// Run every check and return the typed findings. Network probes are awaited
 /// directly on the shared reactor (the provider future already runs under it),
 /// so nothing here re-enters `block_on`.
-pub async fn diagnose_typed(_args: DiagnoseArgs) -> Vec<Finding> {
+pub async fn diagnose_typed(_args: DiagnoseArgs, upsd_host: &str) -> Vec<Finding> {
     diagnose_in(
         &detect_conf_dir(),
         Path::new("/"),
         apcupsd_present(),
-        probe_upses(),
+        probe_upses(upsd_host),
         on_tmpfs,
         notify::is_executable,
     )
@@ -129,8 +128,8 @@ async fn diagnose_in(
 }
 
 /// Best-effort probe of the UPSes `upsd` exposes on this host.
-async fn probe_upses() -> Result<Vec<Ups>, String> {
-    let mut c = NutClient::connect(upsd_host(), DEFAULT_PORT).await?;
+async fn probe_upses(upsd_host: &str) -> Result<Vec<Ups>, String> {
+    let mut c = NutClient::connect(upsd_host, DEFAULT_PORT).await?;
     c.list_upses().await
 }
 
