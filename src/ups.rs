@@ -6,7 +6,6 @@
 //! rendering). This is *one* provider of the core capability; the unraid plugin
 //! is another. The diagnostics checks stay; both read the same underlying UPS.
 
-use std::env;
 use std::path::Path;
 
 use plugin_toolkit::contract::ups::{UpsConfig, UpsConfigOutcome, UpsQueryArgs, UpsState};
@@ -14,11 +13,13 @@ use plugin_toolkit::contract::ups::{UpsConfig, UpsConfigOutcome, UpsQueryArgs, U
 use crate::client::{NutClient, Ups, DEFAULT_PORT};
 use crate::config::{detect_conf_dir, detect_init, InitSystem, NutConfig};
 
+pub const UPSD_HOST_ENV: &str = "NUT_UPSD_HOST";
+
 /// Host `upsd` is reached at. The provider ops carry no routes, so this is
 /// loopback (a containerised netserver also publishes on 127.0.0.1) unless
-/// `NUT_UPSD_HOST` names a remote `upsd`.
-fn upsd_host() -> String {
-    env::var("NUT_UPSD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
+/// [`UPSD_HOST_ENV`] names a remote `upsd`.
+pub fn upsd_host_from_env(value: Option<&str>) -> String {
+    value.unwrap_or("127.0.0.1").to_string()
 }
 
 /// Map a live [`Ups`] onto the core [`UpsState`].
@@ -45,8 +46,8 @@ fn to_state(u: &Ups) -> UpsState {
 
 /// `state` op — live UPS readings from `upsd`. Awaited directly on the shared
 /// reactor (the provider future already runs under it).
-pub async fn state_typed(args: UpsQueryArgs) -> Result<Vec<UpsState>, String> {
-    let mut client = NutClient::connect(&upsd_host(), DEFAULT_PORT).await?;
+pub async fn state_typed(args: UpsQueryArgs, upsd_host: &str) -> Result<Vec<UpsState>, String> {
+    let mut client = NutClient::connect(upsd_host, DEFAULT_PORT).await?;
     let upses = client.list_upses().await?;
     Ok(upses
         .iter()
@@ -150,6 +151,15 @@ fn config_set_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upsd_host_from_env_defaults_to_loopback() {
+        assert_eq!(super::upsd_host_from_env(None), "127.0.0.1");
+        assert_eq!(
+            super::upsd_host_from_env(Some("ups.example.invalid")),
+            "ups.example.invalid"
+        );
+    }
+
     use super::*;
 
     #[test]

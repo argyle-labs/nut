@@ -21,7 +21,9 @@ use plugin_toolkit::contract::ups::{
 use plugin_toolkit::contract::BoxFuture;
 
 /// The `diagnostics` provider nut advertises (`diagnose` + `repair`).
-pub struct NutDiagnostics;
+pub struct NutDiagnostics {
+    pub upsd_host: String,
+}
 
 impl DiagnosticsProvider for NutDiagnostics {
     fn name(&self) -> &str {
@@ -29,7 +31,7 @@ impl DiagnosticsProvider for NutDiagnostics {
     }
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
-        Box::pin(async move { Ok(crate::checks::diagnose_typed(args).await) })
+        Box::pin(async move { Ok(crate::checks::diagnose_typed(args, &self.upsd_host).await) })
     }
 
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
@@ -38,7 +40,9 @@ impl DiagnosticsProvider for NutDiagnostics {
 }
 
 /// The `ups` provider nut advertises (`state` + `config_get` + `config_set`).
-pub struct NutUps;
+pub struct NutUps {
+    pub upsd_host: String,
+}
 
 impl UpsProvider for NutUps {
     fn name(&self) -> &str {
@@ -47,7 +51,7 @@ impl UpsProvider for NutUps {
 
     fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>> {
         Box::pin(async move {
-            crate::ups::state_typed(args)
+            crate::ups::state_typed(args, &self.upsd_host)
                 .await
                 .map_err(|e| plugin_toolkit::anyhow::anyhow!(e))
         })

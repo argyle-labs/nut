@@ -11,13 +11,13 @@
 //! active; when `apcupsd` is found, `apcupsd-active` recommends/repairs the
 //! migration to NUT.
 
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
 };
+use plugin_toolkit::path::which;
 
 use crate::client::{NutClient, Ups, DEFAULT_PORT};
 use crate::config::{
@@ -39,12 +39,12 @@ fn shutdown_cmd_unsafe(cmd: &str) -> bool {
 /// Run every check and return the typed findings. Network probes are awaited
 /// directly on the shared reactor (the provider future already runs under it),
 /// so nothing here re-enters `block_on`.
-pub async fn diagnose_typed(_args: DiagnoseArgs) -> Vec<Finding> {
+pub async fn diagnose_typed(_args: DiagnoseArgs, upsd_host: &str) -> Vec<Finding> {
     diagnose_in(
         &detect_conf_dir(),
         Path::new("/"),
         apcupsd_present(),
-        probe_upses(),
+        probe_upses(upsd_host),
         on_tmpfs,
         notify::is_executable,
     )
@@ -128,9 +128,8 @@ async fn diagnose_in(
 }
 
 /// Best-effort probe of the UPSes `upsd` exposes on this host.
-async fn probe_upses() -> Result<Vec<Ups>, String> {
-    let host = upsd_host();
-    let mut c = NutClient::connect(&host, DEFAULT_PORT).await?;
+async fn probe_upses(upsd_host: &str) -> Result<Vec<Ups>, String> {
+    let mut c = NutClient::connect(upsd_host, DEFAULT_PORT).await?;
     c.list_upses().await
 }
 
@@ -873,24 +872,11 @@ fn ups_comms_summary(upses: &[Ups]) -> String {
     parts.join("; ")
 }
 
-/// Host `upsd` is reached at. Loopback by default; overridable for a
-/// monitor-only client that watches a remote `upsd`.
-fn upsd_host() -> String {
-    env::var("NUT_UPSD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
-}
-
 /// Whether apcupsd is present on this host (config or binary).
 fn apcupsd_present() -> bool {
     Path::new("/etc/apcupsd/apcupsd.conf").exists()
         || Path::new("/boot/config/plugins/apcupsd").exists()
         || which("apcaccess").is_some()
-}
-
-fn which(bin: &str) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path)
-        .map(|d| d.join(bin))
-        .find(|p| p.is_file())
 }
 
 /// Run a command, returning `Ok` on success or the first stderr line on failure.
