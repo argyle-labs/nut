@@ -9,6 +9,7 @@
 #![allow(clippy::disallowed_types)]
 
 use plugin_toolkit::deploy_target::EnvVar;
+use plugin_toolkit::route::RoutesPublish;
 use plugin_toolkit::serde_json;
 use plugin_toolkit::service::{
     BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
