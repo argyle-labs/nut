@@ -8,6 +8,7 @@
 
 use std::env;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use plugin_toolkit::contract::ups::{UpsConfig, UpsConfigOutcome, UpsQueryArgs, UpsState};
 
@@ -17,8 +18,10 @@ use crate::config::{detect_conf_dir, detect_init, InitSystem, NutConfig};
 /// Host `upsd` is reached at. The provider ops carry no routes, so this is
 /// loopback (a containerised netserver also publishes on 127.0.0.1) unless
 /// `NUT_UPSD_HOST` names a remote `upsd`.
-fn upsd_host() -> String {
-    env::var("NUT_UPSD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string())
+pub(crate) fn upsd_host() -> &'static str {
+    static HOST: LazyLock<String> =
+        LazyLock::new(|| env::var("NUT_UPSD_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()));
+    &HOST
 }
 
 /// Map a live [`Ups`] onto the core [`UpsState`].
@@ -46,7 +49,7 @@ fn to_state(u: &Ups) -> UpsState {
 /// `state` op — live UPS readings from `upsd`. Awaited directly on the shared
 /// reactor (the provider future already runs under it).
 pub async fn state_typed(args: UpsQueryArgs) -> Result<Vec<UpsState>, String> {
-    let mut client = NutClient::connect(&upsd_host(), DEFAULT_PORT).await?;
+    let mut client = NutClient::connect(upsd_host(), DEFAULT_PORT).await?;
     let upses = client.list_upses().await?;
     Ok(upses
         .iter()
