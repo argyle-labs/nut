@@ -22,7 +22,6 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
     let upsd_host =
         nut::ups::upsd_host_from_env(std::env::var(nut::ups::UPSD_HOST_ENV).ok().as_deref());
     Plugin::named(nut::PROVIDER)
-        .version(env!("CARGO_PKG_VERSION"))
         .service(nut::NutBackend::new(nut::PROVIDER))
         .diagnostics(nut::registration::NutDiagnostics {
             upsd_host: upsd_host.clone(),
