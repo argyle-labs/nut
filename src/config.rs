@@ -1,19 +1,3 @@
-//! NUT has no config API: its conf files are the official configuration interface, so file
-//! edits here are the documented exception to the official-API rule.
-//!
-//! NUT config model + idempotent renderers for the four `upsd`/`upsmon` files.
-//!
-//! `configure` receives a JSON [`NutConfig`] and writes `ups.conf`,
-//! `upsd.conf`, `upsmon.conf`, and `upssched.conf` into the config directory.
-//! Rendering is deterministic and idempotent: the same [`NutConfig`] always
-//! produces byte-identical files, and a file is only rewritten when its content
-//! actually differs, so re-applying is a no-op.
-//!
-//! The model supports the two roles NUT hosts run in:
-//! - **netserver** — this host talks to the UPS hardware and serves `upsd`
-//!   (has one or more [`UpsDef`]s and, usually, monitors them locally).
-//! - **monitor-only client** — no local UPS; it monitors a `upsd` running on
-//!   another host (an empty `upses` list, `monitors` pointing elsewhere).
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -22,55 +6,36 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// The whole desired NUT configuration for one host.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NutConfig {
-    /// UPS hardware this host drives (empty on a monitor-only client).
     #[serde(default)]
     pub upses: Vec<UpsDef>,
-    /// `upsd` listen directives (`LISTEN <addr> [port]`). Empty = `upsd`
-    /// default (localhost only). Use `"0.0.0.0"` to serve the LAN.
     #[serde(default)]
     pub listen: Vec<ListenDef>,
-    /// `upsmon` monitor lines — which `upsd`/UPS this host watches.
     #[serde(default)]
     pub monitors: Vec<MonitorDef>,
-    /// `upsmon` power thresholds and behaviour.
     #[serde(default)]
     pub upsmon: UpsmonSettings,
-    /// `upssched`/`upsmon` notification + event-capture wiring.
     #[serde(default)]
     pub notify: NotifySettings,
-    /// UPS names on disk the caller intends to drop. Apply refuses to remove
-    /// any on-disk UPS not listed here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove_upses: Vec<String>,
-    /// On-disk `MONITOR` systems (`ups@host`) the caller intends to drop. Apply
-    /// refuses to drop any on-disk system not listed here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove_monitors: Vec<String>,
-    /// Unmodelled `ups.conf` global lines (before the first section), kept verbatim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ups_globals: Vec<String>,
-    /// Unmodelled `upsd.conf` lines (everything but `LISTEN`), kept verbatim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upsd_extra: Vec<String>,
-    /// Unmodelled `upsmon.conf` lines, kept verbatim.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upsmon_extra: Vec<String>,
-    /// Operator `NOTIFYFLAG` flags for the managed events, merged onto ours as
-    /// `(event, "FLAG+FLAG")`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notify_flags: Vec<(String, String)>,
-    /// An operator-written `upssched.conf`, kept verbatim instead of the managed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upssched_custom: Option<String>,
-    /// Render the managed `upssched.conf` even when `upssched_custom` is set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace_custom_upssched: bool,
 }
 
-/// One UPS section in `ups.conf` (`[name]` + `driver`/`port`/…).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpsDef {
     pub name: String,
@@ -78,13 +43,10 @@ pub struct UpsDef {
     pub port: String,
     #[serde(default)]
     pub description: String,
-    /// Extra driver options rendered as `key = value` lines; an empty value
-    /// renders the key alone (a bare flag like `nolock`, or a `#` comment line).
     #[serde(default)]
     pub extra: Vec<(String, String)>,
 }
 
-/// A `upsd.conf` `LISTEN` directive.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ListenDef {
     pub address: String,
@@ -92,18 +54,13 @@ pub struct ListenDef {
     pub port: Option<u16>,
 }
 
-/// A `upsmon.conf` `MONITOR` line: `MONITOR <ups>@<host> <powervalue> <user> <pass> <type>`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MonitorDef {
-    /// `ups@host` system to monitor (`serverups@localhost`).
     pub system: String,
-    /// Number of power supplies this host draws from this UPS (`powervalue`).
     #[serde(default = "one")]
     pub power_value: u32,
     pub username: String,
-    /// Credential reference, not the secret itself; rendered verbatim.
     pub password: String,
-    /// `master` (drives shutdown) or `slave`.
     #[serde(default = "master")]
     pub role: String,
 }
@@ -115,22 +72,13 @@ fn master() -> String {
     "master".to_string()
 }
 
-/// `upsmon.conf` power/shutdown settings that the `battery-thresholds`,
-/// `kill-power`, and `shutdown-command` checks read and repair.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpsmonSettings {
-    /// `MINSUPPLIES` — how many power supplies must be fed for the host to run.
     pub min_supplies: u32,
-    /// `SHUTDOWNCMD` — the command run to shut this host down on a critical UPS.
     pub shutdown_cmd: String,
-    /// `POWERDOWNFLAG` — file `upsmon` touches so the halt scripts kill UPS power.
     pub power_down_flag: String,
-    /// Whether the shutdown sequence should cut UPS power (`upsmon -K` /
-    /// `upsdrvctl shutdown`). Drives the `kill-power` check.
     pub kill_power: bool,
-    /// `HOSTSYNC` seconds — how long the master waits for slaves.
     pub host_sync: u32,
-    /// `DEADTIME` seconds — how long a stale UPS is tolerated before dead.
     pub dead_time: u32,
 }
 
@@ -138,9 +86,6 @@ impl Default for UpsmonSettings {
     fn default() -> Self {
         Self {
             min_supplies: 1,
-            // A completing, force-unmount-aware shutdown. On Unraid, pair this
-            // with the unraid `shutdown-timeout` repair (the host-side
-            // force-unmount net) — the two are complementary.
             shutdown_cmd: "/sbin/shutdown -h +0".to_string(),
             power_down_flag: "/etc/killpower".to_string(),
             kill_power: true,
@@ -150,26 +95,13 @@ impl Default for UpsmonSettings {
     }
 }
 
-/// Notification / event-capture wiring for `upsmon.conf` + `upssched.conf`.
-///
-/// The survivable-logging path: on events `upsmon` calls the handler
-/// (`NOTIFYCMD`), which logs to flash (`log_path`), forwards to a remote syslog
-/// target, and on `ONBATT` runs the diagnostics snapshot before shutdown.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NotifySettings {
-    /// Handler path, written as `NOTIFYCMD` in `upsmon.conf`.
     pub notify_cmd: String,
-    /// `upssched` command pipe/lock paths.
     pub pipe: String,
     pub lock: String,
-    /// Where event records are appended — on persistent flash, not tmpfs, so
-    /// they survive the power-cycle recovery needs.
     pub log_path: String,
-    /// Remote syslog target (`host:port`). Generic placeholder by default; the
-    /// real fleet target is supplied at deploy time.
     pub remote_syslog: String,
-    /// Command run on `ONBATT` to snapshot diagnostics to flash + remote before
-    /// the shutdown proceeds.
     pub onbattery_capture_cmd: String,
 }
 
@@ -180,7 +112,6 @@ impl Default for NotifySettings {
 }
 
 impl NotifySettings {
-    /// Defaults for an Unraid host (flash under `/boot`) or any other (`/var/log/nut`).
     pub fn for_host(unraid: bool) -> Self {
         let dir = if unraid {
             "/boot/config/plugins/nut"
@@ -192,7 +123,6 @@ impl NotifySettings {
             pipe: "/var/run/nut/upssched.pipe".to_string(),
             lock: "/var/run/nut/upssched.lock".to_string(),
             log_path: format!("{dir}/events.log"),
-            // Generic placeholder — no real fleet host. Overridden at deploy.
             remote_syslog: "syslog-collector.example.invalid:514".to_string(),
             onbattery_capture_cmd: format!(
                 "/usr/local/bin/orca diagnostics diagnose >> {dir}/onbattery.json"
@@ -209,10 +139,8 @@ pub(crate) const MANAGED_EVENTS: [&str; 6] = [
 
 const MANAGED_FLAGS: [&str; 3] = ["SYSLOG", "WALL", "EXEC"];
 
-/// The default config directory NUT reads on most Linux hosts.
 pub const DEFAULT_CONF_DIR: &str = "/etc/nut";
 
-/// A rendered config file: relative name + full contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedFile {
     pub name: &'static str,
@@ -220,12 +148,6 @@ pub struct RenderedFile {
 }
 
 impl NutConfig {
-    /// The topology and settings currently on disk in `dir`; missing files
-    /// read as empty. Unmodelled lines and comment lines are carried as
-    /// passthrough; only trailing comments on modelled lines (`MONITOR`,
-    /// `LISTEN`, `[section]`, `driver = …`) are dropped. A modelled value that
-    /// does not parse is an error rather than a silent default.
-    /// `unraid` picks the notify defaults used where the files don't set them.
     pub fn read_existing(dir: &Path, unraid: bool) -> Result<Self, String> {
         let read = |name: &str| read_or_empty(&dir.join(name));
         let ups = read("ups.conf")?;
@@ -248,7 +170,6 @@ impl NutConfig {
         })
     }
 
-    /// Render all four config files deterministically.
     pub fn render(&self) -> Vec<RenderedFile> {
         vec![
             RenderedFile {
@@ -270,17 +191,12 @@ impl NutConfig {
         ]
     }
 
-    /// Write every rendered file into `dir`, only touching files whose content
-    /// changed, then restart the NUT daemons this topology runs. The notify
-    /// handler is installed first; a config naming one that cannot be installed
-    /// is never written.
     pub fn apply(&self, dir: &Path) -> Result<ApplyOutcome, String> {
         self.apply_gated(dir, &crate::notify::ensure_installed, |cfg| {
             cfg.apply_with(dir, &SystemServices::new(), Path::new("/etc/group"))
         })
     }
 
-    /// [`apply`](Self::apply) with an injectable handler installer and writer.
     pub(crate) fn apply_gated(
         &self,
         dir: &Path,
@@ -298,12 +214,6 @@ impl NutConfig {
         write(self)
     }
 
-    /// [`apply`](Self::apply) with injectable service control and group file.
-    ///
-    /// Every changed file is fully staged (written, chmod, chown, fsync) before
-    /// any rename; the renames then run back to back and are rolled back if one
-    /// fails. `Err` means the old config is still in place; once the renames
-    /// land the outcome is `Ok`, with restart problems in `restart_required`.
     pub fn apply_with(
         &self,
         dir: &Path,
@@ -463,7 +373,6 @@ impl NutConfig {
                 dropped.join(", ")
             ));
         }
-        // Restart the server stack if this host drives UPS hardware before or after.
         let server = !self.upses.is_empty() || !on_disk.is_empty();
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         let rendered = self.render();
@@ -471,9 +380,6 @@ impl NutConfig {
         let mut changed = Vec::new();
         for file in &rendered {
             let path = dir.join(file.name);
-            // Symlinked targets are refused: renaming over the link would
-            // silently detach it from whatever it pointed at. Only the files
-            // are checked; a symlinked `dir` itself is followed.
             if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
                 return Err(format!(
                     "{} is a symlink; refusing to replace it",
@@ -544,9 +450,6 @@ impl NutConfig {
         })
     }
 
-    /// Every value apply would render must be free of control characters (a
-    /// newline would inject a directive); values rendered unquoted must be a
-    /// single bare NUT token.
     pub(crate) fn check_values(&self) -> Result<(), String> {
         let mut values: Vec<(&str, &str)> = Vec::new();
         for u in &self.upses {
@@ -607,7 +510,6 @@ impl NutConfig {
         let mut words: Vec<(&str, &str)> = Vec::new();
         for u in &self.upses {
             words.push(("ups name", &u.name));
-            // A bare key starting with `#` is a carried-over comment line.
             words.extend(
                 u.extra
                     .iter()
@@ -698,7 +600,6 @@ impl NutConfig {
         }
         out.push_str(&format!("MINSUPPLIES {}\n", s.min_supplies));
         out.push_str(&format!("SHUTDOWNCMD {}\n", quote_token(&s.shutdown_cmd)));
-        // read_upsmon derives kill_power from POWERDOWNFLAG's presence.
         if s.kill_power {
             out.push_str(&format!(
                 "POWERDOWNFLAG {}\n",
@@ -707,7 +608,6 @@ impl NutConfig {
         }
         out.push_str(&format!("HOSTSYNC {}\n", s.host_sync));
         out.push_str(&format!("DEADTIME {}\n", s.dead_time));
-        // upsmon hands every managed event straight to the handler.
         out.push_str(&format!("NOTIFYCMD {}\n", quote_token(&n.notify_cmd)));
         for event in MANAGED_EVENTS {
             let mut flags = MANAGED_FLAGS.to_vec();
@@ -736,18 +636,13 @@ impl NutConfig {
         }
         let n = &self.notify;
         let mut out = String::from(MANAGED_HEADER);
-        // upsmon's NOTIFYCMD runs the handler directly (ONBATT triggers the
-        // capture there), so upssched gets no CMDSCRIPT/AT routing.
         out.push_str(&format!("PIPEFN {}\n", quote_token(&n.pipe)));
         out.push_str(&format!("LOCKFN {}\n", quote_token(&n.lock)));
-        // Persist the log target + remote + capture command as comments the
-        // command handler reads (single source of truth for the handler).
         out.push_str(&format!("# orca-log-path {}\n", quote_token(&n.log_path)));
         out.push_str(&format!(
             "# orca-remote-syslog {}\n",
             quote_token(&n.remote_syslog)
         ));
-        // Raw text: the handler reads this comment payload verbatim, not as a NUT token.
         out.push_str(&format!(
             "# orca-onbattery-capture {}\n",
             n.onbattery_capture_cmd
@@ -756,8 +651,6 @@ impl NutConfig {
     }
 }
 
-/// Resolve the active NUT config directory: the first of the standard paths
-/// that exists, else [`DEFAULT_CONF_DIR`].
 pub fn detect_conf_dir() -> PathBuf {
     for candidate in [DEFAULT_CONF_DIR, "/boot/config/plugins/nut", "/etc/ups"] {
         if Path::new(candidate).is_dir() {
@@ -767,39 +660,26 @@ pub fn detect_conf_dir() -> PathBuf {
     PathBuf::from(DEFAULT_CONF_DIR)
 }
 
-/// Result of an [`NutConfig::apply`] that got the new files into place.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyOutcome {
-    /// Files actually rewritten (empty = no-op).
     pub written: Vec<String>,
-    /// The new config is on disk but the daemons may still run the old one.
     pub restart_required: bool,
-    /// Restart / fsync notes for the operator; empty on a no-op.
     pub message: String,
 }
 
-/// What a [`ServiceControl::restart`] achieved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Restart {
-    /// Every listed unit was restarted.
     Done(Vec<String>),
-    /// At least one restart failed; the message names each failure.
     Failed(String),
-    /// No usable service manager (e.g. a container); nothing was attempted.
     Unavailable(String),
 }
 
-/// Restarts the NUT daemons after a config write.
 pub trait ServiceControl {
-    /// `server`: this host drives UPS hardware (drivers + `upsd` + `upsmon`);
-    /// otherwise it is a monitor-only client and only `upsmon` is touched.
     fn restart(&self, server: bool) -> Restart;
 }
 
-/// The init system NUT runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitSystem {
-    /// Unraid (Slackware) with the NUT plugin's `/etc/rc.d/rc.nut`.
     Unraid,
     Systemd,
     OpenRc,
@@ -808,7 +688,6 @@ pub enum InitSystem {
 
 const RC_NUT: &str = "etc/rc.d/rc.nut";
 
-/// Detect the init system under `root` (`/` on a real host).
 pub fn detect_init(root: &Path) -> InitSystem {
     if root.join(RC_NUT).is_file() {
         InitSystem::Unraid
@@ -821,14 +700,6 @@ pub fn detect_init(root: &Path) -> InitSystem {
     }
 }
 
-/// Why `rc.nut restart` is unsafe here, or `None` when the Unraid NUT plugin
-/// is positively in manual config mode.
-///
-/// `rc.nut restart` runs the plugin's `write_config`, which in GUI mode
-/// (`MANUAL="disable"`/`"onlyups"`) rewrites lines of `ups.conf`/`upsmon.conf`
-/// from the plugin's own settings, clobbering ours. Only `MANUAL="enable"`
-/// leaves `/etc/nut` alone (it then just copies it to flash), so every plugin
-/// cfg present must say so.
 fn unraid_gui_mode(root: &Path) -> Option<String> {
     let mut found = false;
     for cfg in [
@@ -838,7 +709,6 @@ fn unraid_gui_mode(root: &Path) -> Option<String> {
         let Ok(text) = std::fs::read_to_string(root.join(cfg)) else {
             continue;
         };
-        // The cfg is sourced by bash, so the last assignment wins.
         let manual = text
             .lines()
             .filter_map(|l| {
@@ -857,7 +727,6 @@ fn unraid_gui_mode(root: &Path) -> Option<String> {
 
 type Runner = Box<dyn Fn(&str, &[&str]) -> Result<String, String>>;
 
-/// Real service control for the detected [`InitSystem`].
 pub struct SystemServices {
     root: PathBuf,
     run: Runner,
@@ -871,11 +740,9 @@ impl SystemServices {
         }
     }
 
-    /// The `(bin, args)` restarts for this topology, only for units that exist.
     fn plan(&self, init: InitSystem, server: bool) -> Vec<(String, Vec<String>)> {
         match init {
             InitSystem::Unraid => {
-                // rc.nut picks driver/upsd/upsmon from its own MODE.
                 let rc = self.root.join(RC_NUT).to_string_lossy().into_owned();
                 vec![(rc, vec!["restart".to_string()])]
             }
@@ -883,7 +750,6 @@ impl SystemServices {
                 let present = |u: &&str| (self.run)("systemctl", &["cat", u]).is_ok();
                 let mut units = Vec::new();
                 if server {
-                    // NUT >= 2.8 drives per-UPS nut-driver@ instances via the target.
                     units.extend(
                         ["nut-driver.target", "nut-driver.service"]
                             .into_iter()
@@ -901,8 +767,6 @@ impl SystemServices {
                     .collect()
             }
             InitSystem::OpenRc => {
-                // Alpine: nut-upsd (starts the drivers too) + nut-upsmon.
-                // Gentoo: upsdrv + upsd + upsmon.
                 let mut names = Vec::new();
                 if server {
                     names.extend(["nut-upsd", "upsdrv", "upsd"]);
@@ -974,19 +838,13 @@ impl ServiceControl for SystemServices {
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// A fully written temp file ready to be renamed over `path`.
 struct Staged {
     tmp: PathBuf,
     path: PathBuf,
     meta: Option<std::fs::Metadata>,
-    /// Non-fatal staging problem to surface to the operator.
     note: Option<String>,
 }
 
-/// Write `contents` to a same-dir temp file with the target's final mode and
-/// owner, fsynced. Keeps an existing file's mode/uid/gid (upsmon.conf is clamped
-/// to at most 0640 since it carries the MONITOR password); a new file gets 0640
-/// root:nut.
 fn stage(path: &Path, contents: &[u8], group_file: &Path) -> Result<Staged, String> {
     let meta = std::fs::metadata(path).ok();
     let (tmp, note) = stage_with(path, contents, meta.as_ref(), group_file, true)?;
@@ -1036,11 +894,8 @@ fn stage_with(
             .mode(mode)
             .open(&tmp)
             .map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        // `mode()` is masked by the umask; set it explicitly.
         f.set_permissions(std::fs::Permissions::from_mode(mode))
             .map_err(|e| format!("chmod {}: {e}", tmp.display()))?;
-        // An unprivileged caller cannot chown to another owner; that is only
-        // an error if the result differs from the owner we must keep.
         if let Err(e) = std::os::unix::fs::fchown(&f, Some(uid), Some(gid)) {
             let m = f
                 .metadata()
@@ -1071,8 +926,6 @@ fn stage_with(
     }
 }
 
-/// Undo an already-renamed file: restore `old` with its original metadata, or
-/// remove the file if it did not exist before.
 fn rollback(
     path: &Path,
     old: Option<&[u8]>,
@@ -1091,7 +944,6 @@ fn rollback(
     }
 }
 
-/// Remove temp files a crashed earlier apply left behind (`.<name>.*.tmp`).
 fn sweep_stale_temps(dir: &Path, files: &[RenderedFile]) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1109,7 +961,6 @@ fn sweep_stale_temps(dir: &Path, files: &[RenderedFile]) {
     }
 }
 
-/// `line` with any `#` comment outside double quotes removed.
 pub(crate) fn strip_comment(line: &str) -> &str {
     let (mut quoted, mut escaped) = (false, false);
     for (i, c) in line.char_indices() {
@@ -1124,7 +975,6 @@ pub(crate) fn strip_comment(line: &str) -> &str {
     line
 }
 
-/// NUT-style tokens: whitespace-separated, `"..."` groups, `\` escapes, `#` comments.
 pub(crate) fn tokenize(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur: Option<String> = None;
@@ -1149,7 +999,6 @@ pub(crate) fn tokenize(line: &str) -> Vec<String> {
     tokens
 }
 
-/// `Err` naming `what` when `v` holds a control character other than tab.
 pub(crate) fn check_value(what: &str, v: &str) -> Result<(), String> {
     if v.contains(|c: char| c.is_control() && c != '\t') {
         return Err(format!("{what} value {v:?} contains a control character"));
@@ -1157,7 +1006,6 @@ pub(crate) fn check_value(what: &str, v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Contents of `path`; empty when it does not exist, any other read error propagates.
 pub(crate) fn read_or_empty(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(t) => Ok(t),
@@ -1166,7 +1014,6 @@ pub(crate) fn read_or_empty(path: &Path) -> Result<String, String> {
     }
 }
 
-/// `s` quoted and escaped if [`tokenize`] would otherwise split or mangle it.
 fn quote_token(s: &str) -> String {
     if !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '#' | '\\')) {
         return s.to_string();
@@ -1174,14 +1021,12 @@ fn quote_token(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Non-blank lines of `text`, trimmed, comments kept, minus the managed header.
 fn raw_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && *l != MANAGED_HEADER.trim_end())
 }
 
-/// The single NUT token in `v`, or an error naming `what`.
 fn one_token(v: &str, what: &str) -> Result<String, String> {
     match tokenize(v).as_slice() {
         [t] => Ok(t.clone()),
@@ -1189,8 +1034,6 @@ fn one_token(v: &str, what: &str) -> Result<String, String> {
     }
 }
 
-/// `[name]` sections of `ups.conf`; global directives are in [`parse_ups_globals`].
-/// Comment lines inside a section are kept as bare `extra` keys.
 fn parse_ups_conf(text: &str) -> Result<Vec<UpsDef>, String> {
     let mut upses: Vec<UpsDef> = Vec::new();
     for raw in raw_lines(text) {
@@ -1293,7 +1136,6 @@ fn parse_monitors(text: &str) -> Result<Vec<MonitorDef>, String> {
     Ok(monitors)
 }
 
-/// `upsmon.conf` lines [`NutConfig::render_upsmon_conf`] does not itself emit.
 fn parse_upsmon_extra(text: &str) -> Vec<String> {
     raw_lines(text)
         .filter(|l| {
@@ -1313,7 +1155,6 @@ fn parse_upsmon_extra(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Operator flags on managed-event `NOTIFYFLAG` lines beyond [`MANAGED_FLAGS`].
 fn parse_notify_flags(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| {
@@ -1335,8 +1176,6 @@ fn parse_notify_flags(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// [`NotifySettings`] from `upsmon.conf`'s `NOTIFYCMD` and, when orca manages
-/// it, `upssched.conf`'s `PIPEFN`/`LOCKFN` and `# orca-*` markers.
 fn parse_notify(
     upsmon: &str,
     managed_upssched: Option<&str>,
@@ -1376,10 +1215,6 @@ fn parse_notify(
     Ok(n)
 }
 
-/// Read the value of an `# orca-<key> <value>` marker comment the managed
-/// `upssched.conf` embeds (the handler's single source of truth).
-/// A value we quoted is unquoted; a legacy value with a `\` or more than one
-/// token is taken as raw text.
 pub(crate) fn marker_value(upssched: &str, key: &str) -> Option<String> {
     marker_raw(upssched, key).map(|v| match tokenize(v).as_slice() {
         [t] if v.starts_with('"') || !v.contains('\\') => t.clone(),
@@ -1387,7 +1222,6 @@ pub(crate) fn marker_value(upssched: &str, key: &str) -> Option<String> {
     })
 }
 
-/// The trimmed text after an `# orca-<key> ` marker prefix.
 pub(crate) fn marker_raw<'a>(upssched: &'a str, key: &str) -> Option<&'a str> {
     let prefix = format!("# {key} ");
     upssched
@@ -1396,7 +1230,6 @@ pub(crate) fn marker_raw<'a>(upssched: &'a str, key: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-/// `"; needs privilege"` when `e` is a permission error, else empty.
 pub(crate) fn privilege_hint(e: &str) -> &'static str {
     if e.contains("(os error 13)") || e.contains("(os error 1)") {
         "; needs privilege"
@@ -1405,7 +1238,6 @@ pub(crate) fn privilege_hint(e: &str) -> &'static str {
     }
 }
 
-/// gid of the `nut` group from `group_file`, if present.
 fn nut_gid(group_file: &Path) -> Option<u32> {
     let groups = std::fs::read_to_string(group_file).ok()?;
     groups.lines().find_map(|l| {
@@ -1516,8 +1348,6 @@ mod tests {
         assert!(mon.contains("MONITOR serverups@upshost 1 monuser secretref slave"));
     }
 
-    /// A config dir plus a separate group file mapping `nut` to the caller's
-    /// gid, so staging's chown succeeds unprivileged.
     fn setup() -> (tempfile::TempDir, tempfile::TempPath) {
         let dir = tempfile::tempdir().unwrap();
         let gid = std::fs::metadata(dir.path()).unwrap().gid();
@@ -1619,8 +1449,6 @@ mod tests {
     fn rename_failure_rolls_back_and_skips_restart() {
         let (dir, group) = setup();
         std::fs::write(dir.path().join("ups.conf"), "old").unwrap();
-        // A non-empty directory where upsd.conf must go makes its rename fail
-        // after ups.conf has already been renamed.
         std::fs::create_dir(dir.path().join("upsd.conf")).unwrap();
         std::fs::write(dir.path().join("upsd.conf").join("x"), "").unwrap();
         let svc = MockServices::default();
@@ -1659,7 +1487,6 @@ mod tests {
 
     type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
-    /// Services rooted at a fake `/`; `systemctl cat` succeeds for `units`.
     fn fake_services(root: &Path, units: &'static [&'static str]) -> (SystemServices, Log) {
         let log: Log = Default::default();
         let l = log.clone();
@@ -1862,7 +1689,6 @@ mod tests {
             ..client
         };
         client.apply_with(dir.path(), &svc, &group).unwrap();
-        // The host drove UPS hardware before this apply, so the server stack restarts.
         assert_eq!(*svc.calls.borrow(), vec![true]);
     }
 

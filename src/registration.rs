@@ -1,26 +1,13 @@
-//! Typed capability providers for the backend-only nut export.
-//!
-//! Besides its `service` backend ([`crate::NutBackend`]), nut contributes two
-//! more domain facets:
-//! - a `diagnostics` provider ([`NutDiagnostics`]) — UPS-side power-loss
-//!   detection/repair, delegating to [`crate::checks`];
-//! - a `ups` provider ([`NutUps`]) — live UPS state + power/shutdown config,
-//!   delegating to [`crate::ups`].
-//!
-//! Each implements the typed contract trait; the toolkit's `Plugin` builder
-//! wires them into `backends()` and routes their ops via the contract's
-//! `dispatch_op`. No hand-rolled dispatch or merged-backends JSON here anymore.
 
 use plugin_toolkit::anyhow::Result;
 use plugin_toolkit::contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome,
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind,
 };
 use plugin_toolkit::contract::ups::{
     UpsConfig, UpsConfigOutcome, UpsProvider, UpsQueryArgs, UpsState,
 };
 use plugin_toolkit::contract::BoxFuture;
 
-/// The `diagnostics` provider nut advertises (`diagnose` + `repair`).
 pub struct NutDiagnostics {
     pub upsd_host: String,
 }
@@ -34,12 +21,11 @@ impl DiagnosticsProvider for NutDiagnostics {
         Box::pin(async move { Ok(crate::checks::diagnose_typed(args, &self.upsd_host).await) })
     }
 
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move { Ok(crate::checks::repair_typed(args)) })
+    fn kinds(&self) -> Vec<FindingKind> {
+        crate::checks::KINDS.iter().map(|k| (*k).into()).collect()
     }
 }
 
-/// The `ups` provider nut advertises (`state` + `config_get` + `config_set`).
 pub struct NutUps {
     pub upsd_host: String,
 }

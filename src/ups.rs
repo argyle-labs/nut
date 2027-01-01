@@ -1,10 +1,3 @@
-//! nut as a core `ups` capability provider.
-//!
-//! Implements the three [`plugin_toolkit::contract::ups`] ops the loader's
-//! `UpsProxy` drives over the FFI boundary — `state`, `config_get`, `config_set`
-//! — reusing [`crate::client`] (live upsd reads) and [`crate::config`] (upsmon
-//! rendering). This is *one* provider of the core capability; the unraid plugin
-//! is another. The diagnostics checks stay; both read the same underlying UPS.
 
 use std::path::Path;
 
@@ -15,14 +8,10 @@ use crate::config::{detect_conf_dir, detect_init, InitSystem, NutConfig};
 
 pub const UPSD_HOST_ENV: &str = "NUT_UPSD_HOST";
 
-/// Host `upsd` is reached at. The provider ops carry no routes, so this is
-/// loopback (a containerised netserver also publishes on 127.0.0.1) unless
-/// [`UPSD_HOST_ENV`] names a remote `upsd`.
 pub fn upsd_host_from_env(value: Option<&str>) -> String {
     value.unwrap_or("127.0.0.1").to_string()
 }
 
-/// Map a live [`Ups`] onto the core [`UpsState`].
 fn to_state(u: &Ups) -> UpsState {
     let status = u.status().unwrap_or_default().to_string();
     let low_battery = status.split_whitespace().any(|f| f == "LB");
@@ -44,8 +33,6 @@ fn to_state(u: &Ups) -> UpsState {
     }
 }
 
-/// `state` op — live UPS readings from `upsd`. Awaited directly on the shared
-/// reactor (the provider future already runs under it).
 pub async fn state_typed(args: UpsQueryArgs, upsd_host: &str) -> Result<Vec<UpsState>, String> {
     let mut client = NutClient::connect(upsd_host, DEFAULT_PORT).await?;
     let upses = client.list_upses().await?;
@@ -56,14 +43,10 @@ pub async fn state_typed(args: UpsQueryArgs, upsd_host: &str) -> Result<Vec<UpsS
         .collect())
 }
 
-/// `config_get` op — the power/shutdown knobs nut manages (kill-power +
-/// SHUTDOWNCMD). Threshold fields are apcupsd-shaped and left `None` here; the
-/// unraid provider fills those for Unraid hosts.
 pub fn config_get_typed(args: UpsQueryArgs) -> Result<Vec<UpsConfig>, String> {
     config_get_in(&detect_conf_dir(), args)
 }
 
-/// [`config_get_typed`] against `dir`; settings are absent when no upsmon.conf exists.
 fn config_get_in(dir: &std::path::Path, args: UpsQueryArgs) -> Result<Vec<UpsConfig>, String> {
     let upsmon = crate::checks::read_upsmon(dir)?;
     let id = args.id.unwrap_or_else(|| "default".to_string());
@@ -77,7 +60,6 @@ fn config_get_in(dir: &std::path::Path, args: UpsQueryArgs) -> Result<Vec<UpsCon
     }])
 }
 
-/// The on-disk config with `cfg`'s kill-power / SHUTDOWNCMD applied.
 fn merged_config(dir: &Path, cfg: &UpsConfig, unraid: bool) -> Result<NutConfig, String> {
     let mut nut = NutConfig::read_existing(dir, unraid)?;
     if let Some(k) = cfg.kill_power {
@@ -92,15 +74,11 @@ fn merged_config(dir: &Path, cfg: &UpsConfig, unraid: bool) -> Result<NutConfig,
     Ok(nut)
 }
 
-/// `config_set` op — apply kill-power / SHUTDOWNCMD onto upsmon.conf idempotently,
-/// merging onto whatever is already configured so an operator's UPS/monitor
-/// topology is preserved.
 pub fn config_set_typed(cfg: UpsConfig) -> UpsConfigOutcome {
     let unraid = detect_init(Path::new("/")) == InitSystem::Unraid;
     config_set_in(&detect_conf_dir(), unraid, cfg, |nut, dir| nut.apply(dir))
 }
 
-/// [`config_set_typed`] against `dir` with an injectable `apply`.
 fn config_set_in(
     dir: &Path,
     unraid: bool,
