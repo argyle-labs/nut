@@ -1,4 +1,3 @@
-
 use std::fs;
 use std::path::Path;
 
@@ -8,8 +7,8 @@ use plugin_toolkit::path::which;
 
 use crate::client::{NutClient, Ups, DEFAULT_PORT};
 use crate::config::{
-    detect_conf_dir, detect_init, marker_raw, marker_value, read_or_empty,
-    strip_comment, tokenize, InitSystem, UpsmonSettings,
+    detect_conf_dir, detect_init, marker_raw, marker_value, read_or_empty, strip_comment, tokenize,
+    InitSystem, UpsmonSettings,
 };
 use crate::notify;
 

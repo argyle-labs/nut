@@ -1,4 +1,3 @@
-
 use std::path::Path;
 
 use plugin_toolkit::contract::ups::{UpsConfig, UpsConfigOutcome, UpsQueryArgs, UpsState};

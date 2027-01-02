@@ -1,4 +1,3 @@
-
 use plugin_toolkit::anyhow::Result;
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind,
