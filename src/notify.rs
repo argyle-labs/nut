@@ -1,13 +1,3 @@
-//! `orca-nut-notify` — the NUT event handler `upsmon` invokes as its
-//! `NOTIFYCMD`.
-//!
-//! It is the plugin binary itself, reached through a symlink (a copy on Unraid)
-//! named [`HANDLER_NAME`]; `main` dispatches here when `argv[0]` carries that name.
-//! It reads its targets from the `# orca-*` markers in `upssched.conf`, appends the event to
-//! `log_path`, forwards it to the remote syslog target, and on `ONBATT` runs the
-//! capture command. Every step is bounded and failures are swallowed: the
-//! handler always exits 0 so it can never block or crash `upsmon`.
-
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::{ToSocketAddrs, UdpSocket};
@@ -19,37 +9,28 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::config::{detect_conf_dir, detect_init, marker_raw, marker_value, InitSystem};
 
-/// File name of the handler symlink; `main` dispatches on it.
 pub const HANDLER_NAME: &str = "orca-nut-notify";
 
-/// Directories the handler may be installed into.
 const HANDLER_DIRS: [&str; 2] = ["/usr/local/bin", "/usr/local/sbin"];
 
-/// Unraid's flash copy of the handler. `/usr/local/bin` is RAM there and the
-/// plugin binary sits on the array (mounted after NUT starts), so the handler is
-/// a real copy, restored at boot from this file by orca's `.plg`.
 const UNRAID_PERSIST: &str = "/boot/config/plugins/orca/orca-nut-notify";
 
 const LOG_TIMEOUT: Duration = Duration::from_secs(3);
 const SYSLOG_TIMEOUT: Duration = Duration::from_secs(3);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether this process was started as the handler (via the symlink).
 pub fn invoked_as_handler(argv0: &str) -> bool {
     Path::new(argv0).file_name().and_then(|n| n.to_str()) == Some(HANDLER_NAME)
 }
 
-/// One handler invocation, decoded from argv + environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    /// `NOTIFYTYPE`, or argv[1] when upsmon set none.
     pub kind: String,
     pub ups: String,
     pub message: String,
 }
 
 impl Event {
-    /// upsmon passes the message as argv[1] with `NOTIFYTYPE`/`UPSNAME` set.
     pub fn from_parts(
         args: &[String],
         notifytype: Option<String>,
@@ -87,7 +68,6 @@ impl Event {
     }
 }
 
-/// Handler targets read from the managed `upssched.conf` markers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Targets {
     pub log_path: Option<String>,
@@ -108,7 +88,6 @@ impl Targets {
     }
 }
 
-/// Per-step results of [`handle`]; `None` = step not attempted.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub log: Option<Result<(), String>>,
@@ -116,7 +95,6 @@ pub struct Outcome {
     pub capture: Option<Result<(), String>>,
 }
 
-/// Handler entrypoint. Never panics outward and never returns an error.
 pub fn run() {
     std::panic::catch_unwind(|| {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -131,7 +109,6 @@ pub fn run() {
     .ok();
 }
 
-/// Log, forward, and (on battery) capture. Each step is independent.
 pub fn handle(event: &Event, targets: &Targets) -> Outcome {
     let line = event.line();
     let mut out = Outcome::default();
@@ -141,7 +118,6 @@ pub fn handle(event: &Event, targets: &Targets) -> Outcome {
     if let Some(target) = &targets.remote_syslog {
         out.syslog = Some(send_syslog(target, &line, SYSLOG_TIMEOUT));
     }
-    // Capture runs last: it can take up to CAPTURE_TIMEOUT and must not delay the log/syslog record.
     if event.wants_capture() {
         if let Some(cmd) = &targets.capture_cmd {
             out.capture = Some(run_capture(cmd, CAPTURE_TIMEOUT));
@@ -150,7 +126,6 @@ pub fn handle(event: &Event, targets: &Targets) -> Outcome {
     out
 }
 
-/// Run `f` on a thread, giving up after `timeout`; a hung `f` is left behind.
 fn bounded<F>(timeout: Duration, what: &str, f: F) -> Result<(), String>
 where
     F: FnOnce() -> std::io::Result<()> + Send + 'static,
@@ -163,8 +138,6 @@ where
         .map_err(|_| format!("{what} timed out"))?
 }
 
-/// Append to the event log. The log can sit on a stalled NFS/flash mount, so
-/// the write is bounded by `timeout`.
 fn append_log(path: PathBuf, line: String, timeout: Duration) -> Result<(), String> {
     bounded(timeout, "event log write", move || {
         if let Some(parent) = path.parent() {
@@ -180,9 +153,6 @@ fn append_log(path: PathBuf, line: String, timeout: Duration) -> Result<(), Stri
     })
 }
 
-/// RFC 3164 datagram (facility daemon, severity warning) over UDP to the first
-/// resolved address that accepts it. Name resolution can hang, so the whole
-/// send is bounded by `timeout`. The `.invalid` default placeholder is skipped.
 fn send_syslog(target: &str, line: &str, timeout: Duration) -> Result<(), String> {
     let host = target
         .rsplit_once(':')
@@ -210,8 +180,6 @@ fn send_syslog(target: &str, line: &str, timeout: Duration) -> Result<(), String
     })
 }
 
-/// Run the capture command through `sh -c` in its own process group, killing
-/// the whole group (grandchildren included) past `timeout`.
 fn run_capture(cmd: &str, timeout: Duration) -> Result<(), String> {
     let mut child = Command::new("sh")
         .args(["-c", cmd])
@@ -228,7 +196,6 @@ fn run_capture(cmd: &str, timeout: Duration) -> Result<(), String> {
             Ok(Some(status)) => return Err(format!("capture exited with {status}")),
             Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(100)),
             _ => {
-                // The child leads its own group, so its pid is the pgid.
                 unsafe {
                     libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
                 }
@@ -239,7 +206,6 @@ fn run_capture(cmd: &str, timeout: Duration) -> Result<(), String> {
     }
 }
 
-/// Whether `path` resolves to an executable regular file.
 pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path)
@@ -247,15 +213,11 @@ pub fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Install the handler at `path`: a symlink to `exe`, or with `persist` set a
-/// 0755 copy of `exe` plus a refreshed copy at `persist`. `Ok(false)` = already in place.
 pub fn install_handler(path: &Path, exe: &Path, persist: Option<&Path>) -> Result<bool, String> {
     let dirs: Vec<&Path> = HANDLER_DIRS.iter().map(Path::new).collect();
     install_handler_in(path, exe, &dirs, persist)
 }
 
-/// [`install_handler`] restricted to `allowed` parent directories; the parent
-/// must already exist. Only a symlink, or a regular file we own, is replaced.
 fn install_handler_in(
     path: &Path,
     exe: &Path,
@@ -285,8 +247,6 @@ fn install_handler_in(
     }
 }
 
-/// Exclusive `flock` serializing installs into `dir`, which share one temp name.
-/// Released when the returned file is dropped.
 fn lock_dir(dir: &Path) -> Result<fs::File, String> {
     use std::os::unix::io::AsRawFd;
     let path = dir.join(format!(".{HANDLER_NAME}.lock"));
@@ -296,7 +256,6 @@ fn lock_dir(dir: &Path) -> Result<fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("open {}: {e}", path.display()))?;
-    // SAFETY: `file` owns a valid open descriptor for the duration of the call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(format!(
             "lock {}: {}",
@@ -322,7 +281,6 @@ fn install_symlink(path: &Path, parent: &Path, exe: &Path) -> Result<bool, Strin
     }
     let tmp = tmp_path(parent);
     fs::remove_file(&tmp).ok();
-    // `symlink` fails on an existing path, so a pre-planted tmp is never followed.
     std::os::unix::fs::symlink(exe, &tmp).map_err(|e| format!("symlink {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         fs::remove_file(&tmp).ok();
@@ -337,9 +295,6 @@ fn install_copy(path: &Path, parent: &Path, exe: &Path, persist: &Path) -> Resul
     let want = fs::read(exe).map_err(|e| format!("read {}: {e}", exe.display()))?;
     let prior = fs::read(persist).ok();
     let mut changed = false;
-    // Ownership: a regular file is ours iff its bytes equal the current binary or
-    // the flash copy. `path` is written before the flash copy, so a failed flash
-    // write still leaves `path` equal to the binary and recognised next run.
     let current = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => None,
         Ok(m) if m.is_file() => {
@@ -388,24 +343,19 @@ fn install_copy(path: &Path, parent: &Path, exe: &Path, persist: &Path) -> Resul
     Ok(changed)
 }
 
-/// Fixed temp name in `dir`, so a crashed run's leftover is reused, not accumulated.
 fn tmp_path(dir: &Path) -> PathBuf {
     dir.join(format!(".{HANDLER_NAME}.tmp"))
 }
 
-/// Persist a rename by fsyncing its directory. The rename has already landed,
-/// so a failure is only reported.
 fn sync_dir(dir: &Path) {
     if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all()) {
         eprintln!("warning: sync {}: {e}", dir.display());
     }
 }
 
-/// Write `bytes` to a fresh 0755 temp file in `dir`, then rename it over `path`.
 fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = tmp_path(dir);
-    // Unlinking first means `create_new` never follows a pre-planted symlink.
     fs::remove_file(&tmp).ok();
     let res = OpenOptions::new()
         .write(true)
@@ -422,8 +372,6 @@ fn write_atomic(path: &Path, dir: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// The running binary, minus the " (deleted)" suffix Linux appends once it is
-/// replaced on disk (the path then names the new binary).
 fn plugin_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("locate plugin binary: {e}"))?;
     let s = exe.to_string_lossy();
@@ -433,8 +381,6 @@ fn plugin_exe() -> Result<PathBuf, String> {
     })
 }
 
-/// Install the handler at `notify_cmd` when it names [`HANDLER_NAME`]; an
-/// operator's own command is left alone (`Ok(None)`).
 pub fn ensure_installed(notify_cmd: &str) -> Result<Option<bool>, String> {
     if !invoked_as_handler(notify_cmd) {
         return Ok(None);
@@ -444,8 +390,6 @@ pub fn ensure_installed(notify_cmd: &str) -> Result<Option<bool>, String> {
     install_handler(Path::new(notify_cmd), &plugin_exe()?, persist).map(Some)
 }
 
-/// Startup safety net: re-install the handler the on-disk `upsmon.conf`
-/// `NOTIFYCMD` names. Never fails; a problem is only reported on stderr.
 pub fn ensure_installed_at_startup() {
     let Ok(upsmon) = fs::read_to_string(detect_conf_dir().join("upsmon.conf")) else {
         return;
@@ -563,7 +507,6 @@ mod tests {
         let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let start = Instant::now();
-        // Opening a FIFO with no reader blocks indefinitely.
         assert!(append_log(fifo, "x".into(), Duration::from_millis(200)).is_err());
         assert!(start.elapsed() < Duration::from_secs(2));
     }
@@ -587,8 +530,6 @@ mod tests {
             .parse()
             .unwrap();
         let start = Instant::now();
-        // A killed grandchild stays a zombie where nothing reaps orphans
-        // (CI containers without an init), and kill(pid, 0) still succeeds on it.
         let zombie = |pid: libc::pid_t| {
             fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
@@ -665,7 +606,6 @@ mod tests {
                 .collect();
             for h in handles {
                 let res = h.join().unwrap();
-                // A copy and a symlink each refuse to replace the other kind.
                 if let Err(e) = res {
                     assert!(e.contains("refusing to replace"), "{e}");
                 }
